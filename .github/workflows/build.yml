@@ -1,0 +1,166 @@
+name: Build and test
+
+# The app's source is private. This repo only holds the build steps: every step writes to a file
+# instead of this public log, and the results go to a private repo.
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Branch or commit
+        default: main
+
+permissions: {}
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: src/apple-app
+    steps:
+      - name: Is the token there?
+        working-directory: ${{ runner.temp }}
+        env:
+          TOKEN: ${{ secrets.ELLO_TOKEN }}
+        run: '[ -n "$TOKEN" ] || { echo "Secret ELLO_TOKEN is missing"; exit 1; }'
+
+      - uses: actions/checkout@v4
+        with:
+          repository: elloexe/ello-smart-TV
+          ref: ${{ inputs.ref }}
+          token: ${{ secrets.ELLO_TOKEN }}
+          path: src
+          sparse-checkout: apple-app
+          persist-credentials: false
+
+      - name: Prepare
+        run: |
+          exec >> "$RUNNER_TEMP/log.txt" 2>&1
+          mkdir -p "$RUNNER_TEMP/out" Frameworks
+          for kit in MobileVLCKit TVVLCKit; do
+            curl -fsSL -o vlc.tar.xz "https://download.videolan.org/pub/cocoapods/prod/$kit-3.7.3-319ed2c0-79128878.tar.xz"
+            mkdir -p vlc && tar -xJf vlc.tar.xz -C vlc
+            mv "$(find vlc -name "$kit.xcframework" -type d | head -1)" Frameworks/
+            rm -rf vlc vlc.tar.xz
+          done
+          brew install xcodegen && xcodegen generate
+
+      - name: Build Apple TV
+        run: |
+          exec >> "$RUNNER_TEMP/log.txt" 2>&1
+          V="0.3.${{ github.run_number }}"
+          xcodebuild -project Ello.xcodeproj -scheme ElloTV -configuration Release -sdk appletvos \
+            -derivedDataPath build/appletvos CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            MARKETING_VERSION="$V" CURRENT_PROJECT_VERSION="${{ github.run_number }}" build -quiet
+          mkdir -p tvOS/Payload
+          cp -R "build/appletvos/Build/Products/Release-appletvos/ello smartTV.app" tvOS/Payload/
+          (cd tvOS && zip -qry "$RUNNER_TEMP/out/ello-smartTV-tvOS-$V.ipa" Payload)
+
+      - name: Build iPad and iPhone
+        if: always()
+        run: |
+          exec >> "$RUNNER_TEMP/log.txt" 2>&1
+          V="0.3.${{ github.run_number }}"
+          xcodebuild -project Ello.xcodeproj -scheme Ello -configuration Release -sdk iphoneos \
+            -derivedDataPath build/iphoneos CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            MARKETING_VERSION="$V" CURRENT_PROJECT_VERSION="${{ github.run_number }}" build -quiet
+          mkdir -p iOS/Payload
+          cp -R "build/iphoneos/Build/Products/Release-iphoneos/ello smartTV.app" iOS/Payload/
+          (cd iOS && zip -qry "$RUNNER_TEMP/out/ello-smartTV-iOS-$V.ipa" Payload)
+
+      - name: Deliver to the private repo
+        if: always()
+        working-directory: ${{ runner.temp }}
+        env:
+          GH_TOKEN: ${{ secrets.ELLO_TOKEN }}
+        run: |
+          mkdir -p out; touch log.txt; cp log.txt out/
+          gh release create "app-${{ github.run_number }}" out/* --repo elloexe/IPA-files --prerelease \
+            --title "ello smartTV 0.3.${{ github.run_number }}" --notes "Result: ${{ job.status }}" > /dev/null
+
+  test:
+    runs-on: macos-15
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: src/apple-app
+    steps:
+      - name: Is the token there?
+        working-directory: ${{ runner.temp }}
+        env:
+          TOKEN: ${{ secrets.ELLO_TOKEN }}
+        run: '[ -n "$TOKEN" ] || { echo "Secret ELLO_TOKEN is missing"; exit 1; }'
+
+      - uses: actions/checkout@v4
+        with:
+          repository: elloexe/ello-smart-TV
+          ref: ${{ inputs.ref }}
+          token: ${{ secrets.ELLO_TOKEN }}
+          path: src
+          sparse-checkout: apple-app
+          persist-credentials: false
+
+      - name: Prepare
+        run: |
+          exec >> "$RUNNER_TEMP/log.txt" 2>&1
+          mkdir -p "$RUNNER_TEMP/out" Frameworks
+          for kit in MobileVLCKit TVVLCKit; do
+            curl -fsSL -o vlc.tar.xz "https://download.videolan.org/pub/cocoapods/prod/$kit-3.7.3-319ed2c0-79128878.tar.xz"
+            mkdir -p vlc && tar -xJf vlc.tar.xz -C vlc
+            mv "$(find vlc -name "$kit.xcframework" -type d | head -1)" Frameworks/
+            rm -rf vlc vlc.tar.xz
+          done
+          brew install xcodegen && xcodegen generate
+
+      - name: Build for the simulator
+        run: |
+          exec >> "$RUNNER_TEMP/log.txt" 2>&1
+          xcodebuild -project Ello.xcodeproj -scheme ElloTV -configuration Release -sdk appletvsimulator \
+            -destination 'generic/platform=tvOS Simulator' -derivedDataPath build/tvsim build -quiet
+
+      - name: Run against a made-up provider
+        run: |
+          exec >> "$RUNNER_TEMP/log.txt" 2>&1
+          OUT="$RUNNER_TEMP/out"
+          python3 scripts/fake_xtream.py 8080 55000 200000 50000 > fake.log 2>&1 &
+          sleep 25; cat fake.log
+          UDID=$(xcrun simctl list devices available -j | python3 -c "
+          import json, sys
+          devs = [d for k, v in json.load(sys.stdin)['devices'].items() if 'tvOS' in k for d in v]
+          tvs = [d for d in devs if '4K' in d['name'] and '1080p' not in d['name']] or devs
+          print(tvs[-1]['udid'])")
+          xcrun simctl boot "$UDID"; xcrun simctl bootstatus "$UDID" -b
+          APP="build/tvsim/Build/Products/Release-appletvsimulator/ello smartTV.app"
+          xcrun simctl install "$UDID" "$APP"
+          report() {
+            C=$(xcrun simctl get_app_container "$UDID" com.ello.smarttv.tv data 2>/dev/null)
+            mem=$(ps -axo rss,command | grep "ello smartTV.app/ello smartTV" | grep -v grep | awk '{print int($1/1024)}' | head -1)
+            echo "===== $1 · memory ${mem:-not running} MB"
+            tail -n 12 "$C/Library/Caches/load-log.txt" 2>/dev/null || echo "(no log yet)"
+            xcrun simctl io "$UDID" screenshot "$1.png" >/dev/null 2>&1
+            sips -Z 960 -s format jpeg -s formatOptions 55 "$1.png" --out "$1.jpg" >/dev/null 2>&1
+            cp "$1.jpg" "$OUT/"
+          }
+          xcrun simctl launch "$UDID" com.ello.smarttv.tv -addsource http://127.0.0.1:8080 test test
+          for t in 15 30 60 90 120 180 240 300; do
+            sleep $(( t - ${last:-0} )); last=$t
+            report "t$t"
+          done
+          # Start again from what was saved (the normal everyday start), then Settings.
+          xcrun simctl launch --terminate-running-process "$UDID" com.ello.smarttv.tv
+          sleep 30; report "restart"
+          xcrun simctl launch --terminate-running-process "$UDID" com.ello.smarttv.tv -tab movies
+          sleep 20; report "movies"
+          xcrun simctl launch --terminate-running-process "$UDID" com.ello.smarttv.tv -screen settings
+          sleep 15; report "settings"
+
+      - name: Deliver to the private repo
+        if: always()
+        working-directory: ${{ runner.temp }}
+        env:
+          GH_TOKEN: ${{ secrets.ELLO_TOKEN }}
+        run: |
+          mkdir -p out; touch log.txt; cp log.txt out/
+          gh release create "test-${{ github.run_number }}" out/* --repo elloexe/IPA-files --prerelease \
+            --title "Test ${{ github.run_number }}" --notes "Result: ${{ job.status }}" > /dev/null
