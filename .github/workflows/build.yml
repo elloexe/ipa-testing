@@ -184,7 +184,9 @@ jobs:
           ref: ${{ inputs.ref }}
           token: ${{ secrets.ELLO_TOKEN }}
           path: src
-          sparse-checkout: apple-app
+          sparse-checkout: |
+            apple-app
+            server/cloud
           persist-credentials: false
 
       - name: Prepare
