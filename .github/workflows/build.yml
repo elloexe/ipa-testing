@@ -44,7 +44,7 @@ jobs:
             mv "$(find vlc -name "$kit.xcframework" -type d | head -1)" Frameworks/
             rm -rf vlc vlc.tar.xz
           done
-          brew install xcodegen && xcodegen generate
+          brew install xcodegen go && xcodegen generate
 
       - name: Build Apple TV
         run: |
@@ -76,7 +76,7 @@ jobs:
           GH_TOKEN: ${{ secrets.ELLO_TOKEN }}
         run: |
           mkdir -p out; touch log.txt; cp log.txt out/
-          gh release create "app-${{ github.run_number }}" out/* --repo elloexe/IPA-files --prerelease \
+          gh release create "app-${{ github.run_number }}-${{ github.run_attempt }}" out/* --repo elloexe/IPA-files --prerelease \
             --title "ello smartTV 0.3.${{ github.run_number }}" --notes "Result: ${{ job.status }}" > /dev/null
 
   test:
@@ -111,7 +111,7 @@ jobs:
             mv "$(find vlc -name "$kit.xcframework" -type d | head -1)" Frameworks/
             rm -rf vlc vlc.tar.xz
           done
-          brew install xcodegen && xcodegen generate
+          brew install xcodegen go && xcodegen generate
 
       - name: Build for the simulator
         run: |
@@ -162,5 +162,5 @@ jobs:
           GH_TOKEN: ${{ secrets.ELLO_TOKEN }}
         run: |
           mkdir -p out; touch log.txt; cp log.txt out/
-          gh release create "test-${{ github.run_number }}" out/* --repo elloexe/IPA-files --prerelease \
+          gh release create "test-${{ github.run_number }}-${{ github.run_attempt }}" out/* --repo elloexe/IPA-files --prerelease \
             --title "Test ${{ github.run_number }}" --notes "Result: ${{ job.status }}" > /dev/null
