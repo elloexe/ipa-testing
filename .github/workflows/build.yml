@@ -164,3 +164,52 @@ jobs:
           mkdir -p out; touch log.txt; cp log.txt out/
           gh release create "test-${{ github.run_number }}-${{ github.run_attempt }}" out/* --repo elloexe/IPA-files --prerelease \
             --title "Test ${{ github.run_number }}" --notes "Result: ${{ job.status }}" > /dev/null
+
+  ipad:
+    runs-on: macos-15
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: src/apple-app
+    steps:
+      - name: Is the token there?
+        working-directory: ${{ runner.temp }}
+        env:
+          TOKEN: ${{ secrets.ELLO_TOKEN }}
+        run: '[ -n "$TOKEN" ] || { echo "Secret ELLO_TOKEN is missing"; exit 1; }'
+
+      - uses: actions/checkout@v4
+        with:
+          repository: elloexe/ello-smart-TV
+          ref: ${{ inputs.ref }}
+          token: ${{ secrets.ELLO_TOKEN }}
+          path: src
+          sparse-checkout: apple-app
+          persist-credentials: false
+
+      - name: Prepare
+        run: |
+          exec >> "$RUNNER_TEMP/log.txt" 2>&1
+          mkdir -p "$RUNNER_TEMP/out" Frameworks
+          for kit in MobileVLCKit TVVLCKit; do
+            curl -fsSL -o vlc.tar.xz "https://download.videolan.org/pub/cocoapods/prod/$kit-3.7.3-319ed2c0-79128878.tar.xz"
+            mkdir -p vlc && tar -xJf vlc.tar.xz -C vlc
+            mv "$(find vlc -name "$kit.xcframework" -type d | head -1)" Frameworks/
+            rm -rf vlc vlc.tar.xz
+          done
+          brew install xcodegen go && xcodegen generate
+
+      - name: Run on the iPad simulator
+        run: |
+          exec >> "$RUNNER_TEMP/log.txt" 2>&1
+          scripts/test_ipad.sh "$RUNNER_TEMP/out"
+
+      - name: Deliver to the private repo
+        if: always()
+        working-directory: ${{ runner.temp }}
+        env:
+          GH_TOKEN: ${{ secrets.ELLO_TOKEN }}
+        run: |
+          mkdir -p out; touch log.txt; cp log.txt out/
+          gh release create "ipad-${{ github.run_number }}-${{ github.run_attempt }}" out/* --repo elloexe/IPA-files --prerelease \
+            --title "iPad test ${{ github.run_number }}" --notes "Result: ${{ job.status }}" > /dev/null
