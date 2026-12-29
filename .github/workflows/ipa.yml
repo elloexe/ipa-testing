@@ -1,0 +1,89 @@
+name: Apps only
+
+# The app's source is private. This repo only holds the build steps: every step writes to a file
+# instead of this public log, and the results go to a private repo.
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Branch or commit
+        default: main
+      number:
+        description: Version 0.3.x
+        required: true
+
+permissions: {}
+
+jobs:
+  build:
+    # Whichever kind of Mac is free first.
+    strategy:
+      fail-fast: false
+      matrix:
+        mac: [macos-15, macos-14, macos-26, macos-15-intel]
+    runs-on: ${{ matrix.mac }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: src/apple-app
+    steps:
+      - name: Is the token there?
+        working-directory: ${{ runner.temp }}
+        env:
+          TOKEN: ${{ secrets.ELLO_TOKEN }}
+        run: '[ -n "$TOKEN" ] || { echo "Secret ELLO_TOKEN is missing"; exit 1; }'
+
+      - uses: actions/checkout@v4
+        with:
+          repository: elloexe/ello-smart-TV
+          ref: ${{ inputs.ref }}
+          token: ${{ secrets.ELLO_TOKEN }}
+          path: src
+          sparse-checkout: apple-app
+          persist-credentials: false
+
+      - name: Prepare
+        run: |
+          exec >> "$RUNNER_TEMP/log.txt" 2>&1
+          mkdir -p "$RUNNER_TEMP/out" Frameworks
+          for kit in MobileVLCKit TVVLCKit; do
+            curl -fsSL -o vlc.tar.xz "https://download.videolan.org/pub/cocoapods/prod/$kit-3.7.3-319ed2c0-79128878.tar.xz"
+            mkdir -p vlc && tar -xJf vlc.tar.xz -C vlc
+            mv "$(find vlc -name "$kit.xcframework" -type d | head -1)" Frameworks/
+            rm -rf vlc vlc.tar.xz
+          done
+          brew install xcodegen go && xcodegen generate
+
+      - name: Build Apple TV
+        run: |
+          exec >> "$RUNNER_TEMP/log.txt" 2>&1
+          V="0.3.${{ inputs.number }}"
+          xcodebuild -project Ello.xcodeproj -scheme ElloTV -configuration Release -sdk appletvos \
+            -derivedDataPath build/appletvos CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            MARKETING_VERSION="$V" CURRENT_PROJECT_VERSION="${{ inputs.number }}" build -quiet
+          mkdir -p tvOS/Payload
+          cp -R "build/appletvos/Build/Products/Release-appletvos/ello smartTV.app" tvOS/Payload/
+          (cd tvOS && zip -qry "$RUNNER_TEMP/out/ello-smartTV-tvOS-$V.ipa" Payload)
+
+      - name: Build iPad and iPhone
+        if: always()
+        run: |
+          exec >> "$RUNNER_TEMP/log.txt" 2>&1
+          V="0.3.${{ inputs.number }}"
+          xcodebuild -project Ello.xcodeproj -scheme Ello -configuration Release -sdk iphoneos \
+            -derivedDataPath build/iphoneos CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            MARKETING_VERSION="$V" CURRENT_PROJECT_VERSION="${{ inputs.number }}" build -quiet
+          mkdir -p iOS/Payload
+          cp -R "build/iphoneos/Build/Products/Release-iphoneos/ello smartTV.app" iOS/Payload/
+          (cd iOS && zip -qry "$RUNNER_TEMP/out/ello-smartTV-iOS-$V.ipa" Payload)
+
+      - name: Deliver to the private repo
+        if: always()
+        working-directory: ${{ runner.temp }}
+        env:
+          GH_TOKEN: ${{ secrets.ELLO_TOKEN }}
+        run: |
+          mkdir -p out; touch log.txt; cp log.txt out/
+          gh release create "app-${{ inputs.number }}-${{ matrix.mac }}-${{ github.run_id }}" out/* --repo elloexe/IPA-files --prerelease \
+            --title "ello IPTV player 0.3.${{ inputs.number }}" --notes "Result: ${{ job.status }}" > /dev/null
+
