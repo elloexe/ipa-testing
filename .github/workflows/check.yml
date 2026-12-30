@@ -1,0 +1,94 @@
+name: Check
+
+# The app's source is private. This repo only holds the build steps: every step writes to a file
+# instead of this public log, and the results go to a private repo.
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Branch or commit
+        default: main
+      what:
+        description: tv, ipad or plus
+        required: true
+      number:
+        description: Version 0.3.x
+        required: true
+
+permissions: {}
+
+jobs:
+  check:
+    # Whichever kind of Mac is free first. Not macos-26: its newer SDK changes how the app looks.
+    strategy:
+      fail-fast: false
+      matrix:
+        mac: [macos-15, macos-15-intel]
+    runs-on: ${{ matrix.mac }}
+    timeout-minutes: 90
+    defaults:
+      run:
+        working-directory: src/apple-app
+    steps:
+      - name: Is the token there?
+        working-directory: ${{ runner.temp }}
+        env:
+          TOKEN: ${{ secrets.ELLO_TOKEN }}
+        run: '[ -n "$TOKEN" ] || { echo "Secret ELLO_TOKEN is missing"; exit 1; }'
+
+      - uses: actions/checkout@v4
+        with:
+          repository: elloexe/ello-smart-TV
+          ref: ${{ inputs.ref }}
+          token: ${{ secrets.ELLO_TOKEN }}
+          path: src
+          sparse-checkout: |
+            apple-app
+            server/cloud
+          persist-credentials: false
+
+      - name: Prepare
+        run: |
+          exec >> "$RUNNER_TEMP/log.txt" 2>&1
+          mkdir -p "$RUNNER_TEMP/out" Frameworks
+          for kit in MobileVLCKit TVVLCKit; do
+            curl -fsSL -o vlc.tar.xz "https://download.videolan.org/pub/cocoapods/prod/$kit-3.7.3-319ed2c0-79128878.tar.xz"
+            mkdir -p vlc && tar -xJf vlc.tar.xz -C vlc
+            mv "$(find vlc -name "$kit.xcframework" -type d | head -1)" Frameworks/
+            rm -rf vlc vlc.tar.xz
+          done
+          # Ready-made, with their checksums: brew builds them from source on Intel Macs, which takes ages.
+          case "$(uname -m)" in
+            arm64) go=darwin-arm64; sum=bed8ebe824e3d3b27e8471d1307f803fc6ab8e1d0eb7a4ae196979bd9b801dd3;;
+            *) go=darwin-amd64; sum=b69d51bce599e5381a94ce15263ae644ec84667a5ce23d58dc2e63e2c12a9f56;;
+          esac
+          T="$RUNNER_TEMP/tools"; mkdir -p "$T"
+          curl -fsSL -o "$T/go.tgz" "https://go.dev/dl/go1.25.5.$go.tar.gz"
+          curl -fsSL -o "$T/xcodegen.zip" https://github.com/yonaskolb/XcodeGen/releases/download/2.44.1/xcodegen.zip
+          echo "$sum  $T/go.tgz" | shasum -a 256 -c
+          echo "a2e905fb68446e9bb4008cdfe2e13e3f176d0cbcca828b71770f8e53fca91b73  $T/xcodegen.zip" | shasum -a 256 -c
+          tar -xzf "$T/go.tgz" -C "$T"; unzip -q "$T/xcodegen.zip" -d "$T"
+          echo "$T/go/bin" >> "$GITHUB_PATH"
+          PATH="$T/go/bin:$PATH" "$T/xcodegen/bin/xcodegen" generate
+
+      - name: Run
+        env:
+          WHAT: ${{ inputs.what }}
+        run: |
+          exec >> "$RUNNER_TEMP/log.txt" 2>&1
+          case "$WHAT" in
+            plus) scripts/test_plus.sh "$RUNNER_TEMP/out" ;;
+            tv|ipad) scripts/test_app.sh "$WHAT" "$RUNNER_TEMP/out" ;;
+            *) exit 1 ;;
+          esac
+
+      - name: Deliver to the private repo
+        if: always()
+        working-directory: ${{ runner.temp }}
+        env:
+          GH_TOKEN: ${{ secrets.ELLO_TOKEN }}
+          TAG: ${{ inputs.what }}-${{ inputs.number }}-${{ matrix.mac }}-${{ github.run_id }}
+        run: |
+          mkdir -p out; touch log.txt; cp log.txt out/
+          cp src/apple-app/plus.log out/ 2>/dev/null || true
+          gh release create "$TAG" out/* --repo elloexe/IPA-files --prerelease --title "$TAG" --notes "Result: ${{ job.status }}" > /dev/null
