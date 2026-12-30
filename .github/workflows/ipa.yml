@@ -16,11 +16,11 @@ permissions: {}
 
 jobs:
   build:
-    # Whichever kind of Mac is free first.
+    # Whichever kind of Mac is free first. Not macos-26: its newer SDK changes how the app looks.
     strategy:
       fail-fast: false
       matrix:
-        mac: [macos-15, macos-26, macos-15-intel]
+        mac: [macos-15, macos-15-intel]
     runs-on: ${{ matrix.mac }}
     timeout-minutes: 60
     defaults:
