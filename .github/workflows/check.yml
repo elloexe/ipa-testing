@@ -9,7 +9,7 @@ on:
         description: Branch or commit
         default: main
       what:
-        description: tv, ipad or plus
+        description: tv, ipad, iphone or plus
         required: true
       number:
         description: Version 0.3.x
@@ -78,7 +78,7 @@ jobs:
           exec >> "$RUNNER_TEMP/log.txt" 2>&1
           case "$WHAT" in
             plus) scripts/test_plus.sh "$RUNNER_TEMP/out" ;;
-            tv|ipad) scripts/test_app.sh "$WHAT" "$RUNNER_TEMP/out" ;;
+            tv|ipad|iphone) scripts/test_app.sh "$WHAT" "$RUNNER_TEMP/out" ;;
             *) exit 1 ;;
           esac
 
