@@ -1,0 +1,79 @@
+name: Sideloader for Mac
+
+# The source is private: every step writes to a file instead of this public log, and the results
+# go to a private repo.
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Branch or commit
+        required: true
+
+permissions: {}
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: src/sideloader
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: elloexe/ello-smart-TV
+          ref: ${{ inputs.ref }}
+          token: ${{ secrets.ELLO_TOKEN }}
+          path: src
+          sparse-checkout: sideloader
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Build
+        env:
+          GH_TOKEN: ${{ secrets.ELLO_TOKEN }}
+        run: |
+          exec >> "$RUNNER_TEMP/log.txt" 2>&1
+          # The newest Apple TV app comes along, as in the Windows version.
+          id=$(gh api "repos/elloexe/IPA-files/releases?per_page=100" --jq '[.[]|.created_at as $c|.assets[]|select(.name|test("tvOS.*ipa$"))|{id,name,updated_at}]|sort_by(.updated_at)|last|.id')
+          gh api -H "Accept: application/octet-stream" "repos/elloexe/IPA-files/releases/assets/$id" > "$RUNNER_TEMP/tv.ipa"
+          unset GH_TOKEN
+          npm ci --no-audit --no-fund
+          ELLO_IPA="$RUNNER_TEMP/tv.ipa" scripts/build-mac.sh
+
+      - name: Does it work?
+        run: |
+          exec >> "$RUNNER_TEMP/log.txt" 2>&1
+          set -x
+          mkdir -p "$RUNNER_TEMP/out"
+          hdiutil attach -nobrowse -mountpoint /tmp/dmg release/*.dmg
+          ls -la /tmp/dmg
+          cp -R "/tmp/dmg/ello Sideloader.app" /Applications/
+          hdiutil detach /tmp/dmg
+          A="/Applications/ello Sideloader.app"; H="$A/Contents/Resources/helper"
+          du -sh "$A"; plutil -p "$A/Contents/Info.plist" | grep -iE "local|bonjour|version|remotep"
+          "$H/app/rcodesign" --version
+          # The helper as the app starts it.
+          (echo '{"cmd":"devices","rid":1}'; echo '{"cmd":"appInfo","rid":2}'; echo '{"cmd":"discover","rid":3}'; sleep 40) \
+            | APPDATA=/tmp/appdata "$H/python/bin/python3.13" -E -s -B -X utf8 "$H/app/ello_apple_helper.py" | cut -c1-600
+          # The app itself.
+          ELLO_SHOT_DIR="$RUNNER_TEMP/out" "$A/Contents/MacOS/ello Sideloader" & P=$!
+          sleep 5; screencapture -x "$RUNNER_TEMP/out/screen.png" || true
+          for i in $(seq 1 30); do kill -0 $P 2>/dev/null || break; sleep 1; done
+          ls -la "$RUNNER_TEMP/out" "$HOME/Library/Application Support/ello-sideloader" "$HOME/Library/Application Support/ello Sideloader"
+          # Running it must not break its signature.
+          codesign --verify --deep --strict --verbose=2 "$A"; codesign -dv "$A"
+          test -s "$RUNNER_TEMP/out/apps.png"
+
+      - name: Deliver to the private repo
+        if: always()
+        working-directory: ${{ runner.temp }}
+        env:
+          GH_TOKEN: ${{ secrets.ELLO_TOKEN }}
+          TAG: sideloader-mac-${{ github.run_id }}
+        run: |
+          mkdir -p out; touch log.txt; cp log.txt out/; cp src/sideloader/release/*.dmg out/ 2>/dev/null || cp "$GITHUB_WORKSPACE"/src/sideloader/release/*.dmg out/ 2>/dev/null || true
+          gh release create "$TAG" out/* --repo elloexe/IPA-files --prerelease --title "ello Sideloader for Mac" --notes "Result: ${{ job.status }}" > /dev/null
