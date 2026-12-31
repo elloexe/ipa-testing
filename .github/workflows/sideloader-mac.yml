@@ -63,7 +63,7 @@ jobs:
           ELLO_SHOT_DIR="$RUNNER_TEMP/out" "$A/Contents/MacOS/ello Sideloader" & P=$!
           sleep 5; screencapture -x "$RUNNER_TEMP/out/screen.png" || true
           for i in $(seq 1 30); do kill -0 $P 2>/dev/null || break; sleep 1; done
-          ls -la "$RUNNER_TEMP/out" "$HOME/Library/Application Support/ello-sideloader" "$HOME/Library/Application Support/ello Sideloader"
+          ls -la "$RUNNER_TEMP/out" "$HOME/Library/Application Support/ello-sideloader"
           # Running it must not break its signature.
           codesign --verify --deep --strict --verbose=2 "$A"; codesign -dv "$A"
           test -s "$RUNNER_TEMP/out/apps.png"
