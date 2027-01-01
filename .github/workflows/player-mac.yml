@@ -11,6 +11,9 @@ on:
       number:
         description: Version 0.3.x
         required: true
+      what:
+        description: Which parts
+        default: '["dmg", "tour"]'
 
 permissions: {}
 
@@ -19,7 +22,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        what: [dmg, tour]
+        what: ${{ fromJSON(inputs.what) }}
     runs-on: macos-15
     timeout-minutes: 60
     defaults:
@@ -74,6 +77,7 @@ jobs:
         run: |
           exec >> "$RUNNER_TEMP/log.txt" 2>&1
           O="$RUNNER_TEMP/out"
+          if [ "$WHAT" = probe ]; then scripts/vlc_probe.sh "$O"; exit; fi
           if [ "$WHAT" = tour ]; then scripts/test_mac.sh "$O"; exit; fi
           scripts/build_mac.sh "$VERSION" "$O"
           # As the person does it: from the disk image to Applications, and open it.
