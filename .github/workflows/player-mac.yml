@@ -13,7 +13,7 @@ on:
         required: true
       what:
         description: Which parts
-        default: '["dmg", "tour"]'
+        default: '["dmg", "tour1", "tour2", "tour3"]'
 
 permissions: {}
 
@@ -78,7 +78,7 @@ jobs:
           exec >> "$RUNNER_TEMP/log.txt" 2>&1
           O="$RUNNER_TEMP/out"
           if [ "$WHAT" = probe ]; then scripts/vlc_probe.sh "$O"; exit; fi
-          if [ "$WHAT" = tour ]; then scripts/test_mac.sh "$O"; exit; fi
+          case "$WHAT" in tour*) TOUR_PART="${WHAT#tour}/3" scripts/test_mac.sh "$O"; exit;; esac
           scripts/build_mac.sh "$VERSION" "$O"
           # As the person does it: from the disk image to Applications, and open it.
           hdiutil attach -nobrowse -mountpoint /tmp/dmg "$O"/*.dmg; cp -R "/tmp/dmg/ello IPTV player.app" /Applications/; hdiutil detach /tmp/dmg
